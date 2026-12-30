@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portail Compta : essai de connexion</title>
+<style>
+ body{margin:0;background:#F7F1E6;color:#1C1710;font-family:system-ui,sans-serif;line-height:1.5}
+ main{max-width:720px;margin:0 auto;padding:24px}
+ header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;border-bottom:3px solid #256A8F;padding-bottom:12px}
+ h1{font-size:1.4rem;margin:0}
+ section{background:#fff;border:1px solid #E9E0CE;border-radius:14px;padding:18px;margin-top:18px}
+ button{min-height:44px;padding:0 18px;border-radius:10px;border:0;background:#173E57;color:#fff;font-size:1rem;cursor:pointer}
+ #out{background:#8A1C1C}
+ input{box-sizing:border-box;width:100%;min-height:44px;margin:4px 0 12px;padding:0 10px;font-size:.95rem}
+ pre{white-space:pre-wrap;word-break:break-word;background:#F1F7FB;border-radius:10px;padding:12px;min-height:2em}
+ [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Portail Compta : essai</h1>
+    <button id="out" hidden>Se déconnecter</button>
+  </header>
+  <section>
+    <p id="who">Cette page est ouverte sans connexion.</p>
+    <button id="in">Se connecter avec Microsoft</button>
+  </section>
+  <section id="tests" hidden>
+    <label>Identifiant du lecteur (driveId)<input id="drive" autocomplete="off"></label>
+    <label>Identifiant du dossier (id)<input id="item" autocomplete="off"></label>
+    <button id="read">Lire le dossier</button>
+    <button id="write">Écrire un fichier d'essai</button>
+    <pre id="log" role="status"></pre>
+  </section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.30.0/lib/msal-browser.min.js" integrity="sha384-YnOjsoOxSYo65h1BXWnSq24bFbqW8HfzMWSEQxYEMRmjW9Vl1J3HZI3iZxqNYvIi" crossorigin="anonymous"></script>
+<script>
+const SCOPES = ['User.Read', 'Files.SelectedOperations.Selected'];
+const $ = id => document.getElementById(id);
+const say = t => { $('log').textContent = t; };
+let app, account;
+
+async function start() {
+  app = new msal.PublicClientApplication({
+    auth: {
+      clientId: 'ef4db091-7aee-4248-9275-3102d7e8e7c7',
+      authority: 'https://login.microsoftonline.com/6e8dfd0e-a835-42e1-9818-09f20b1a88ce',
+      redirectUri: 'https://comptabilite-edgard.github.io/portail/'
+    },
+    // sessionStorage : la connexion ne survit pas à la fermeture de l'onglet (PC partagés)
+    cache: { cacheLocation: 'sessionStorage' }
+  });
+  await app.initialize();
+  const res = await app.handleRedirectPromise();
+  account = (res && res.account) || app.getAllAccounts()[0];
+  if (!account) return;
+  $('who').textContent = 'Connecté : ' + account.name + ' (' + account.username + ')';
+  $('in').hidden = true;
+  $('out').hidden = false;
+  $('tests').hidden = false;
+}
+
+async function graph(path, options = {}) {
+  let token;
+  try {
+    token = (await app.acquireTokenSilent({ scopes: SCOPES, account })).accessToken;
+  } catch (e) {
+    if (e instanceof msal.InteractionRequiredAuthError) await app.acquireTokenRedirect({ scopes: SCOPES, account });
+    throw e;
+  }
+  const r = await fetch('https://graph.microsoft.com/v1.0' + path, {
+    ...options, headers: { ...options.headers, Authorization: 'Bearer ' + token }
+  });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error('Erreur ' + r.status + ' : ' + ((body.error && body.error.message) || r.statusText));
+  return body;
+}
+
+function folder() {
+  const d = $('drive').value.trim(), i = $('item').value.trim();
+  if (!d || !i) throw new Error('Saisissez les deux identifiants du dossier.');
+  return '/drives/' + encodeURIComponent(d) + '/items/' + encodeURIComponent(i);
+}
+
+async function run(action) {
+  say('En cours…');
+  try { say(await action()); } catch (e) { say(e.message); }
+}
+
+$('read').onclick = () => run(async () => {
+  const res = await graph(folder() + '/children?$select=name');
+  return 'Lecture réussie.\n' + (res.value.map(f => f.name).join('\n') || '(dossier vide)');
+});
+$('write').onclick = () => run(async () => {
+  const name = 'essai-' + Date.now() + '.txt';
+  await graph(folder() + ':/' + name + ':/content', {
+    method: 'PUT', headers: { 'Content-Type': 'text/plain' }, body: 'Essai du portail par ' + account.username
+  });
+  return 'Écriture réussie : ' + name;
+});
+$('in').onclick = () => app.loginRedirect({ scopes: SCOPES, prompt: 'select_account' });
+$('out').onclick = () => app.logoutRedirect({ account });
+
+start().catch(e => { $('who').textContent = 'La connexion a échoué : ' + e.message; });
+</script>
+</body>
+</html>
