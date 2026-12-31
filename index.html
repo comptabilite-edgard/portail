@@ -116,13 +116,13 @@ const old = d => d.mise_en_vente < data.limite;
 const complete = d => Boolean(d.etat && (!old(d) || d.commentaire.trim()));
 
 function row(d) {
-  const lock = d.valide ? ' disabled' : '';
+  const lock = d.valide || data.envoye_le ? ' disabled' : '';
   return '<tr data-id="' + Number(d.id) + '"' + (d.valide ? ' class="done"' : '') + '><td>' + esc(d.nom + ' ' + d.prenom) + '</td><td>' + esc(d.type) + '</td>'
     + '<td>' + fr(d.mise_en_vente) + (old(d) ? '<br><span class="old">+ de 2 mois</span>' : '') + '</td><td>' + esc(d.verres) + '</td>'
     + '<td>' + Number(d.prix_vente).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }) + '</td>'
     + '<td><select aria-label="Situation"' + lock + '><option value="">Choisir…</option>' + ETATS.map(e => '<option' + (e === d.etat ? ' selected' : '') + '>' + e + '</option>').join('') + '</select></td>'
     + '<td><input type="text" maxlength="500" aria-label="Commentaire" value="' + esc(d.commentaire) + '"' + (old(d) ? ' placeholder="Commentaire attendu"' : '') + (old(d) && !d.commentaire.trim() ? ' class="need"' : '') + lock + '></td>'
-    + '<td><input type="checkbox" aria-label="Validé"' + (d.valide ? ' checked' : '') + (!d.valide && !complete(d) ? ' disabled' : '') + '></td></tr>';
+    + '<td><input type="checkbox" aria-label="Validé"' + (d.valide ? ' checked' : '') + (data.envoye_le || (!d.valide && !complete(d)) ? ' disabled' : '') + '></td></tr>';
 }
 
 function summary() {
@@ -138,6 +138,7 @@ function render() {
   $('shopSel').innerHTML = data.magasins.map(m => '<option' + (m === data.magasin ? ' selected' : '') + '>' + esc(m) + '</option>').join('');
   $('rows').innerHTML = data.dossiers.filter(d => !todoOnly || !d.valide).map(row).join('');
   summary();
+  if (data.envoye_le) say('Liste envoyée à la comptabilité : elle n\'est plus modifiable. Pour une correction, contactez la comptabilité.');
 }
 
 async function load(magasin) {
@@ -145,8 +146,8 @@ async function load(magasin) {
   data = await call({ action: 'lire', magasin });
   dirty.clear();
   $('app').hidden = false;
-  render();
   say('');
+  render();
 }
 
 // Les enregistrements se suivent un par un, pour ne pas s'écraser.
@@ -163,6 +164,10 @@ function save() {
       $('retry').hidden = true;
       say('Enregistré.');
     } catch (e) {
+      if (/déjà envoyée/.test(e.message)) {
+        // envoyée depuis un autre poste : on réaffiche la version figée
+        sending--; await load(data.magasin); return;
+      }
       ids.forEach(i => dirty.add(i));
       $('retry').hidden = false;
       say('Non enregistré : ' + e.message);
@@ -174,7 +179,7 @@ function save() {
 
 function onEdit(e) {
   const tr = e.target.closest('tr[data-id]');
-  if (!tr) return;
+  if (!tr || data.envoye_le) return;
   const d = data.dossiers.find(x => x.id === Number(tr.dataset.id));
   const [sel, txt, box] = [tr.querySelector('select'), tr.querySelector('input[type=text]'), tr.querySelector('input[type=checkbox]')];
   d.etat = sel.value; d.commentaire = txt.value; d.valide = box.checked && complete(d);
@@ -182,7 +187,6 @@ function onEdit(e) {
   box.disabled = !d.valide && !complete(d);
   sel.disabled = txt.disabled = d.valide;
   tr.classList.toggle('done', d.valide);
-  data.envoye_le = null;
   dirty.add(d.id); summary();
   clearTimeout(timer);
   timer = setTimeout(save, e.target === box ? 100 : 1500);
@@ -194,8 +198,9 @@ $('fAll').onclick = () => { todoOnly = false; $('fAll').classList.add('on'); $('
 $('fTodo').onclick = () => { todoOnly = true; $('fTodo').classList.add('on'); $('fAll').classList.remove('on'); render(); };
 $('shopSel').onchange = async () => { await save(); if (dirty.size) return; load($('shopSel').value).catch(e => say(e.message)); };
 $('send').onclick = async () => {
+  if (!confirm('Envoyer la liste à la comptabilité ? Elle ne sera plus modifiable.')) return;
   $('send').disabled = true; say('Envoi…');
-  try { data = await call({ action: 'envoyer', magasin: data.magasin, arrete: data.arrete }); render(); say('Liste envoyée à la comptabilité. Merci !'); }
+  try { data = await call({ action: 'envoyer', magasin: data.magasin, arrete: data.arrete }); render(); say('Liste envoyée à la comptabilité. Merci ! Elle n\'est plus modifiable.'); }
   catch (e) { say(e.message); summary(); }
 };
 window.addEventListener('beforeunload', e => { if (dirty.size || sending) e.preventDefault(); });
